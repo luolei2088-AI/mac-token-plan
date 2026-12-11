@@ -60,6 +60,10 @@ final class MenuBarController {
         settings.$showDesktopCard
             .sink { [weak self] _ in self?.updateInstallation() }
             .store(in: &settingsObservers)
+        settings.$quotaValueMode
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.rebuildSegments() }
+            .store(in: &settingsObservers)
         settings.$quotaDisplayMode
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.rebuildSegments() }
@@ -123,15 +127,8 @@ final class MenuBarController {
     private func rebuildSegments() {
         let newSegments = store.quotas.compactMap { pq -> String? in
             let buckets = pq.buckets.filter { settings.shouldShow($0.label) }
-            if settings.quotaDisplayMode == .compact {
-                guard let bucket = buckets.first(where: { $0.balanceAmount != nil })
-                    ?? buckets.max(by: { $0.percent < $1.percent }) else {
-                    return pq.error == nil ? "\(pq.displayName) 暂无可显示额度" : "\(pq.displayName) 获取失败"
-                }
-                return "\(pq.displayName) \(bucket.compactSummary)"
-            }
             if pq.error != nil { return "\(pq.displayName): 获取失败" }
-            let parts = buckets.map(\.compactSummary)
+            let parts = buckets.map { $0.summary(mode: settings.quotaValueMode) }
             if parts.isEmpty { return nil }
             return "\(pq.displayName) " + parts.joined(separator: " ")
         }

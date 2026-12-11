@@ -12,7 +12,12 @@ struct WidgetCard: View {
             HStack(alignment: .center) {
                 Text("使用量").font(.headline)
                 Spacer()
-                Text("所有平台").font(.caption).foregroundStyle(.secondary)
+                Picker("额度显示", selection: $settings.quotaValueMode) {
+                    ForEach(QuotaValueMode.allCases) { mode in Text(mode.title).tag(mode) }
+                }
+                .labelsHidden().pickerStyle(.segmented).controlSize(.mini)
+                .frame(width: 94)
+                .help("切换已用或剩余额度")
                 Button(action: { store.refresh() }) {
                     if store.isRefreshing {
                         ProgressView().controlSize(.mini)
@@ -23,7 +28,7 @@ struct WidgetCard: View {
                 .buttonStyle(.plain)
                 .help("刷新所有平台")
             }
-            .padding(.bottom, 8)
+            .padding(.bottom, settings.quotaDisplayMode == .compact ? 5 : 8)
 
             if store.quotas.isEmpty {
                 Text(store.isRefreshing ? "正在获取用量…" : "暂无已配置的平台")
@@ -45,7 +50,7 @@ struct WidgetCard: View {
                         let nextID = store.quotas[index + 1].id
                         let isCodexDeepSeekPair = (quota.id == "codex" && nextID == "deepseek")
                             || (quota.id == "deepseek" && nextID == "codex")
-                        if !isCodexDeepSeekPair {
+                        if settings.quotaDisplayMode != .compact && !isCodexDeepSeekPair {
                             Divider().padding(.leading, 30)
                         }
                     }
@@ -59,9 +64,9 @@ struct WidgetCard: View {
                 Button("设置") { onOpenSettings() }
                     .font(.caption).buttonStyle(.plain).foregroundStyle(.secondary)
             }
-            .padding(.top, 8)
+            .padding(.top, settings.quotaDisplayMode == .compact ? 5 : 8)
         }
-        .padding(12)
+        .padding(settings.quotaDisplayMode == .compact ? 8 : 12)
         .frame(minWidth: settings.quotaDisplayMode == .compact ? 224 : 336,
                idealWidth: settings.quotaDisplayMode == .compact ? 224 : 336,
                maxWidth: .infinity, alignment: .topLeading)
@@ -105,7 +110,7 @@ private struct ProviderSection: View {
             if settings.quotaDisplayMode == .compact { compactRow }
             else { detailedRows }
         }
-        .padding(.vertical, 7)
+        .padding(.vertical, settings.quotaDisplayMode == .compact ? 3 : 7)
         .contentShape(Rectangle())
         .background(showCodexDetail && isCodex ? Color.primary.opacity(0.055) : .clear,
                     in: RoundedRectangle(cornerRadius: 8))
@@ -155,28 +160,74 @@ private struct ProviderSection: View {
     private func quotaGrid(_ buckets: [QuotaBucket]) -> some View {
         let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 6)]
         return LazyVGrid(columns: columns, alignment: .leading, spacing: 5) {
-            ForEach(buckets) { bucket in MiniQuotaCell(bucket: bucket) }
+            ForEach(buckets) { bucket in MiniQuotaCell(bucket: bucket, mode: settings.quotaValueMode) }
         }
     }
 
     private var compactRow: some View {
-        HStack(spacing: 7) {
-            providerIcon
-            Text(quota.displayName).font(.subheadline).fontWeight(.medium).lineLimit(1)
-            Spacer(minLength: 5)
-            if let balance = shown.first(where: { $0.balanceAmount != nil }),
-               balance.balanceAmount != nil {
-                Text(balance.compactSummary)
-                    .font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
-            } else if let bucket = shown.max(by: { $0.percent < $1.percent }) {
-                Text(bucket.compactSummary)
-                    .font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
-            } else if quota.error != nil {
-                Text("获取失败").font(.caption).foregroundStyle(.red)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 7) {
+                providerIcon
+                Text(quota.displayName).font(.subheadline).fontWeight(.medium).lineLimit(1)
+                Spacer(minLength: 0)
+                if isBalanceOnly {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        ForEach(shown) { bucket in
+                            Text(compactWindow(bucket))
+                                .font(.caption2).monospacedDigit().fixedSize()
+                        }
+                    }
+                }
+                if quota.error != nil {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2).foregroundStyle(.orange)
+                        .help(quota.error ?? "")
+                }
+            }
+            if shown.isEmpty {
+                Text(quota.error == nil ? "暂无可显示额度" : "获取失败")
+                    .font(.caption2).foregroundStyle(quota.error == nil ? Color.secondary : Color.red)
+            } else if !isBalanceOnly {
+                ForEach(compactSources, id: \.self) { source in
+                    HStack(spacing: 6) {
+                        if !source.isEmpty {
+                            Text(source).foregroundStyle(.secondary).lineLimit(1)
+                                .layoutPriority(1)
+                        }
+                        Spacer(minLength: 0)
+                        ForEach(shown.filter { ($0.source ?? "") == source }.sorted {
+                            windowOrder($0.label) < windowOrder($1.label)
+                        }) { bucket in
+                            Text(compactWindow(bucket))
+                                .monospacedDigit().fixedSize()
+                        }
+                    }
+                    .font(.caption2)
+                }
             }
         }
-        .padding(.horizontal, 6)
-        .frame(minHeight: 24)
+        .padding(.horizontal, 2)
+    }
+
+    private var isBalanceOnly: Bool {
+        !shown.isEmpty && shown.allSatisfy { $0.balanceAmount != nil }
+    }
+
+    private var compactSources: [String] {
+        shown.reduce(into: [String]()) { sources, bucket in
+            let source = bucket.source ?? ""
+            if !sources.contains(source) { sources.append(source) }
+        }
+    }
+
+    private func windowOrder(_ label: String) -> Int {
+        label == "5小时" ? 0 : (label == "7天" ? 1 : 2)
+    }
+
+    private func compactWindow(_ bucket: QuotaBucket) -> String {
+        if bucket.balanceAmount != nil { return bucket.summary(mode: settings.quotaValueMode) }
+        let label = bucket.label == "5小时" ? "5h" : (bucket.label == "7天" ? "7d" : bucket.label)
+        return "\(label) \(Int((settings.quotaValueMode.fraction(for: bucket) * 100).rounded()))%"
     }
 
     private var providerHeader: some View {
@@ -200,6 +251,8 @@ private struct ProviderSection: View {
         Group {
             if isCodex {
                 CodexBrandIcon(size: 16)
+            } else if quota.id == "antigravity" {
+                AntigravityBrandIcon(size: 16)
             } else if quota.id == "deepseek" {
                 DeepSeekBrandIcon(size: 16)
             } else {
@@ -415,12 +468,14 @@ private final class HoverTrackingNSView: NSView {
 
 private struct MiniQuotaCell: View {
     let bucket: QuotaBucket
+    let mode: QuotaValueMode
 
     var body: some View {
         Group {
             if let amount = bucket.balanceAmount {
                 HStack(spacing: 4) {
                     Text(bucket.displayLabel).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 2)
                     Text("\(bucket.currencySymbol)\(String(format: "%.2f", amount))")
                         .font(.caption2).monospacedDigit().lineLimit(1)
@@ -428,15 +483,16 @@ private struct MiniQuotaCell: View {
             } else {
                 HStack(spacing: 4) {
                     Text(bucket.displayLabel).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     GeometryReader { geometry in
                         ZStack(alignment: .leading) {
                             Capsule().fill(Color.secondary.opacity(0.14))
-                            Capsule().fill(color).frame(width: max(2, geometry.size.width * bucket.percent))
+                            Capsule().fill(color).frame(width: max(2, geometry.size.width * mode.fraction(for: bucket)))
                         }
                     }
                     .frame(height: 5)
-                    Text("\(Int(bucket.percent * 100))%")
-                        .font(.caption2).monospacedDigit().frame(minWidth: 27, alignment: .trailing)
+                    Text("\(Int((mode.fraction(for: bucket) * 100).rounded()))%")
+                        .font(.caption2).monospacedDigit().fixedSize().frame(minWidth: 30, alignment: .trailing)
                 }
             }
         }

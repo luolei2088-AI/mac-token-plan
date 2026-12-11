@@ -12,6 +12,15 @@ enum ThemePref: String, CaseIterable {
     var colorScheme: ColorScheme? { self == .system ? nil : (self == .light ? .light : .dark) }
 }
 
+enum QuotaValueMode: String, CaseIterable, Identifiable {
+    case used, remaining
+    var id: String { rawValue }
+    var title: String { self == .used ? "已用" : "剩余" }
+    func fraction(for bucket: QuotaBucket) -> Double {
+        self == .used ? bucket.percent : 1 - bucket.percent
+    }
+}
+
 enum QuotaDisplayMode: String, CaseIterable, Identifiable {
     case detailed
     case compact
@@ -38,6 +47,7 @@ final class AppSettings: ObservableObject {
         PlatformMeta(id: "zhipu_glm", name: "智谱 GLM Coding Plan", toggle: \.enabledZhipuGLM),
         PlatformMeta(id: "volcengine", name: "火山方舟 Agent Plan", toggle: \.enabledVolcengine),
         PlatformMeta(id: "codex", name: "Codex 订阅", toggle: \.enabledCodex),
+        PlatformMeta(id: "antigravity", name: "Antigravity", toggle: \.enabledAntigravity),
         PlatformMeta(id: "deepseek", name: "DeepSeek 开放平台", toggle: \.enabledDeepSeek),
         PlatformMeta(id: "bailian_token_plan", name: "百炼 Token Plan", toggle: \.enabledBailian,
                      unavailableReason: "暂时下线：百炼平台迁移至千问，暂未提供 Token 用量获取接口"),
@@ -49,6 +59,7 @@ final class AppSettings: ObservableObject {
     @Published var enabledVolcengine: Bool { didSet { d.set(enabledVolcengine, forKey: "enabled_volcengine") } }
     @Published var enabledCodex: Bool { didSet { d.set(enabledCodex, forKey: "enabled_codex") } }
     @Published var enabledDeepSeek: Bool { didSet { d.set(enabledDeepSeek, forKey: "enabled_deepseek") } }
+    @Published var enabledAntigravity: Bool { didSet { d.set(enabledAntigravity, forKey: "enabled_antigravity") } }
     @Published var enabledBailian: Bool { didSet { d.set(enabledBailian, forKey: "enabled_bailian") } }
     @Published var refreshInterval: Double { didSet { d.set(refreshInterval, forKey: "refresh_interval") } }
     @Published var windowLevel: WindowLevelPref { didSet { d.set(windowLevel.rawValue, forKey: "window_level") } }
@@ -63,6 +74,7 @@ final class AppSettings: ObservableObject {
     @Published var showMenuBarScrolling: Bool { didSet { d.set(showMenuBarScrolling, forKey: "show_menu_bar_scrolling") } }
     @Published var showDesktopCard: Bool { didSet { d.set(showDesktopCard, forKey: "show_desktop_card") } }
     @Published var providerOrder: [String] { didSet { d.set(providerOrder, forKey: "provider_order") } }
+    @Published var quotaValueMode: QuotaValueMode { didSet { d.set(quotaValueMode.rawValue, forKey: "quota_value_mode") } }
     @Published var quotaDisplayMode: QuotaDisplayMode { didSet { d.set(quotaDisplayMode.rawValue, forKey: "quota_display_mode") } }
 
     var enabledProviderIDs: [String] {
@@ -77,6 +89,7 @@ final class AppSettings: ObservableObject {
         enabledVolcengine = d.object(forKey: "enabled_volcengine") as? Bool ?? true
         enabledCodex = d.object(forKey: "enabled_codex") as? Bool ?? false
         enabledDeepSeek = d.object(forKey: "enabled_deepseek") as? Bool ?? false
+        enabledAntigravity = d.object(forKey: "enabled_antigravity") as? Bool ?? false
         // 百炼 Token Plan 暂无用量接口，忽略旧版本保存的启用状态。
         enabledBailian = false
         refreshInterval = d.object(forKey: "refresh_interval") as? Double ?? 300
@@ -91,6 +104,7 @@ final class AppSettings: ObservableObject {
         lockPosition = d.object(forKey: "lock_position") as? Bool ?? false
         showMenuBarScrolling = d.object(forKey: "show_menu_bar_scrolling") as? Bool ?? false
         showDesktopCard = d.object(forKey: "show_desktop_card") as? Bool ?? true
+        quotaValueMode = QuotaValueMode(rawValue: d.string(forKey: "quota_value_mode") ?? "used") ?? .used
         quotaDisplayMode = QuotaDisplayMode(rawValue: d.string(forKey: "quota_display_mode") ?? "detailed") ?? .detailed
         // 顺序归一化：丢弃未知 id，缺失（新版本新增平台/旧用户无存储）的按默认顺序追加到尾部
         let storedOrder = d.stringArray(forKey: "provider_order") ?? []

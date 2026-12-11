@@ -25,7 +25,7 @@ struct SettingsView: View {
                     ForEach(QuotaDisplayMode.allCases) { mode in Text(mode.title).tag(mode) }
                 }
                 .pickerStyle(.segmented)
-                Text("精简模式会缩小卡片，并减少菜单栏中的额度摘要。")
+                Text("精简模式保留各模型的 5 小时和 7 天额度。")
                     .font(.caption2).foregroundStyle(.secondary)
                 Text("隐藏桌面卡片时，会保留菜单栏入口以便重新显示。")
                     .font(.caption2).foregroundStyle(.secondary)
@@ -35,7 +35,7 @@ struct SettingsView: View {
                     .font(.caption2).foregroundStyle(.secondary)
                 // macOS 上 Form/List 管理的行会吞掉 onDrag/onDrop，改用普通 VStack 承载拖放
                 VStack(spacing: 2) {
-                    ForEach(settings.providerOrder.filter { $0 == "codex" || $0 == "deepseek" }.compactMap { id in
+                    ForEach(settings.providerOrder.filter { $0 == "codex" || $0 == "deepseek" || $0 == "antigravity" }.compactMap { id in
                         AppSettings.allPlatforms.first { $0.id == id }
                     }) { p in
                         VStack(alignment: .leading, spacing: 2) {
@@ -50,6 +50,10 @@ struct SettingsView: View {
                                 } else if !settings[keyPath: p.toggle] {
                                     Text("未启用").font(.caption2).foregroundStyle(.secondary)
                                 }
+                            }
+                            if p.id == "antigravity" {
+                                Text("启动并登录 Antigravity 后自动读取本机额度，无需 API 密钥。")
+                                    .font(.caption2).foregroundStyle(.secondary).padding(.leading, 28)
                             }
                             if let reason = p.unavailableReason {
                                 Text(reason).font(.caption2).foregroundStyle(.secondary)

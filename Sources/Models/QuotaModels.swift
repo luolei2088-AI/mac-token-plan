@@ -40,12 +40,13 @@ struct QuotaBucket: Identifiable {
         case nil: return ""
         }
     }
-    var compactSummary: String {
+    var compactSummary: String { summary(mode: .used) }
+    func summary(mode: QuotaValueMode) -> String {
         if let balanceAmount {
             return "\(compactLabel) \(currencySymbol)\(String(format: "%.2f", balanceAmount))"
         }
-        let usage = source == nil ? "已用" : ""
-        return "\(compactLabel) \(usage)\(Int(percent * 100))%"
+        let usage = mode.title
+        return "\(compactLabel) \(usage)\(Int((mode.fraction(for: self) * 100).rounded()))%"
     }
     init(label: String, used: Double, limit: Double, percentOnly: Bool = false, resetTime: Date? = nil,
          balanceAmount: Double? = nil, currency: String? = nil, source: String? = nil) {

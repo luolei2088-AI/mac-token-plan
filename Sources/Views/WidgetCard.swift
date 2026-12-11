@@ -87,21 +87,20 @@ private struct ProviderSection: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var store: QuotaStore
     var onOpenStatistics: () -> Void
-    @State private var showCodexDetail = false
-    @State private var pointerInDetail = false
-    @State private var hideTask: DispatchWorkItem?
+    @State private var detailRequest = 0
 
     private var shown: [QuotaBucket] { quota.buckets.filter { settings.shouldShow($0.label) } }
     private var isCodex: Bool { quota.id == "codex" }
-    @ViewBuilder var body: some View {
-        if isCodex {
-            providerRow.popover(isPresented: $showCodexDetail, attachmentAnchor: .rect(.bounds), arrowEdge: .trailing) {
-                CodexUsagePopover(store: store, onOpenStatistics: onOpenStatistics, onHover: updatePopoverHover)
-                    .padding(12)
-                    .background(.regularMaterial)
+
+    var body: some View {
+        providerRow.overlay {
+            if ["codex", "antigravity", "deepseek"].contains(quota.id) {
+                ProviderPopoverAnchor(providerID: quota.id, store: store,
+                    onOpenStatistics: onOpenStatistics, request: detailRequest,
+                    headerInset: settings.quotaDisplayMode == .compact ? 3 : 7)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
             }
-        } else {
-            providerRow
         }
     }
 
@@ -112,23 +111,12 @@ private struct ProviderSection: View {
         }
         .padding(.vertical, settings.quotaDisplayMode == .compact ? 3 : 7)
         .contentShape(Rectangle())
-        .background(showCodexDetail && isCodex ? Color.primary.opacity(0.055) : .clear,
-                    in: RoundedRectangle(cornerRadius: 8))
-        .onHover { hovering in
-            guard isCodex else { return }
-            if hovering {
-                hideTask?.cancel()
-                pointerInDetail = false
-                showCodexDetail = true
-                if store.codexAccount == nil { store.refreshCodexAccount() }
-            } else {
-                scheduleHide()
-            }
-        }
         .onTapGesture {
             if isCodex {
                 if let url = URL(string: "https://chatgpt.com/") { NSWorkspace.shared.open(url) }
-        } else if quota.id == "deepseek",
+            } else if quota.id == "antigravity" {
+                detailRequest += 1
+            } else if quota.id == "deepseek",
                   let url = URL(string: "https://platform.deepseek.com/usage") {
                 NSWorkspace.shared.open(url)
             }
@@ -266,22 +254,6 @@ private struct ProviderSection: View {
 
     private var earliestReset: Date? { shown.compactMap(\.resetTime).min() }
 
-    private func scheduleHide() {
-        hideTask?.cancel()
-        let task = DispatchWorkItem {
-            if !pointerInDetail {
-                showCodexDetail = false
-            }
-        }
-        hideTask = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: task)
-    }
-
-    private func updatePopoverHover(_ inside: Bool) {
-        pointerInDetail = inside
-        if inside { hideTask?.cancel() } else { scheduleHide() }
-    }
-
     private func shortCountdown(_ date: Date) -> String {
         let seconds = max(0, Int(date.timeIntervalSinceNow))
         let days = seconds / 86_400
@@ -299,7 +271,7 @@ private struct ProviderSection: View {
     }
 }
 
-/// DeepSeek 使用独立 AppKit NSPopover，不参与 Codex 的 SwiftUI popover 呈现状态。
+/// All provider details share one presenter, avoiding mixed SwiftUI/AppKit presentation races.
 private struct DeepSeekProviderSection: View {
     let quota: ProviderQuota
     @ObservedObject var settings: AppSettings
@@ -308,33 +280,36 @@ private struct DeepSeekProviderSection: View {
     var body: some View {
         ProviderSection(quota: quota, settings: settings, store: store,
                         onOpenStatistics: onOpenStatistics)
-            .overlay {
-                DeepSeekPopoverAnchor(store: store)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .allowsHitTesting(false)
-            }
     }
 }
 
-private struct DeepSeekPopoverAnchor: NSViewRepresentable {
+private struct ProviderPopoverAnchor: NSViewRepresentable {
+    let providerID: String
     let store: QuotaStore
+    let onOpenStatistics: () -> Void
+    let request: Int
+    let headerInset: CGFloat
 
-    func makeCoordinator() -> Coordinator { Coordinator(store: store) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(providerID: providerID, store: store, onOpenStatistics: onOpenStatistics)
+    }
 
     func makeNSView(context: Context) -> HoverTrackingNSView {
         let view = HoverTrackingNSView()
         context.coordinator.attach(view)
-        view.onHover = { [weak coordinator = context.coordinator] inside in
-            coordinator?.anchorHover(inside)
-        }
+        view.onHover = { [weak coordinator = context.coordinator] in coordinator?.anchorHover($0) }
         return view
     }
 
     func updateNSView(_ view: HoverTrackingNSView, context: Context) {
-        context.coordinator.store = store
-        context.coordinator.attach(view)
-        view.onHover = { [weak coordinator = context.coordinator] inside in
-            coordinator?.anchorHover(inside)
+        let coordinator = context.coordinator
+        coordinator.store = store
+        coordinator.onOpenStatistics = onOpenStatistics
+        coordinator.attach(view)
+        coordinator.headerInset = headerInset
+        if request != coordinator.request {
+            coordinator.request = request
+            DispatchQueue.main.async { [weak coordinator] in coordinator?.show(explicit: true) }
         }
     }
 
@@ -344,60 +319,85 @@ private struct DeepSeekPopoverAnchor: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSPopoverDelegate {
+    final class Coordinator: NSObject {
+        private static weak var active: Coordinator?
+        let providerID: String
         var store: QuotaStore
+        var onOpenStatistics: () -> Void
+        var request = 0
         private weak var anchorView: HoverTrackingNSView?
-        private var popover: NSPopover?
+        private var popover: ProviderDetailPanel?
         private var closeTask: DispatchWorkItem?
         private var pointerInAnchor = false
         private var pointerInPopover = false
+        var headerInset: CGFloat = 3
+        private var dismissedAt: NSPoint?
 
-        init(store: QuotaStore) { self.store = store }
+        init(providerID: String, store: QuotaStore, onOpenStatistics: @escaping () -> Void) {
+            self.providerID = providerID
+            self.store = store
+            self.onOpenStatistics = onOpenStatistics
+        }
 
         func attach(_ view: HoverTrackingNSView) { anchorView = view }
 
         func anchorHover(_ inside: Bool) {
+            guard pointerInAnchor != inside else { return }
             pointerInAnchor = inside
             if inside {
                 closeTask?.cancel()
-                pointerInPopover = false
-                if store.deepSeekAccount == nil && !store.isLoadingDeepSeekAccount {
-                    store.refreshDeepSeekAccount()
-                }
                 show()
             } else {
                 scheduleClose()
             }
         }
 
-        private func show() {
-            guard let anchorView, anchorView.window != nil else {
-                return
+        func show(explicit: Bool = false) {
+            guard let anchorView, anchorView.window != nil else { return }
+            closeTask?.cancel()
+            if explicit { pointerInAnchor = true }
+            if popover?.isShown == true { return }
+            // Closing or switching can rebuild tracking areas under a stationary pointer.
+            if !explicit, let dismissedAt {
+                let now = NSEvent.mouseLocation
+                guard hypot(now.x - dismissedAt.x, now.y - dismissedAt.y) > 2 else { return }
             }
-            if let popover, popover.isShown { return }
-
-            let popover = NSPopover()
-            popover.behavior = .applicationDefined
-            popover.animates = true
-            popover.delegate = self
+            Self.active?.close()
+            Self.active = self
+            closeTask?.cancel()
+            pointerInPopover = false
+            let popover = ProviderDetailPanel()
+            let hover: (Bool) -> Void = { [weak self] in self?.popoverHover($0) }
+            let content: AnyView
+            switch providerID {
+            case "codex":
+                content = AnyView(CodexUsagePopover(store: store, onOpenStatistics: onOpenStatistics, onHover: hover))
+                if store.codexAccount == nil { store.refreshCodexAccount() }
+            case "antigravity":
+                content = AnyView(AntigravityUsagePopover(store: store, onOpenStatistics: onOpenStatistics, onHover: hover))
+                store.refreshAntigravityDetail()
+            default:
+                content = AnyView(DeepSeekUsagePopover(store: store, onHover: hover))
+                if store.deepSeekAccount == nil { store.refreshDeepSeekAccount() }
+            }
             popover.contentViewController = NSHostingController(
-                rootView: DeepSeekUsagePopover(store: store, onHover: { [weak self] inside in
-                    self?.popoverHover(inside)
-                })
-                .padding(12)
-                .background(.regularMaterial)
-            )
+                rootView: content.padding(12).background(.regularMaterial)
+                    .clipShape(RoundedRectangle(cornerRadius: 12)))
             self.popover = popover
-            popover.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: .maxX)
+            // Keep the arrowless panel aligned with the platform title.
+            let height = min(18, anchorView.bounds.height)
+            let y = anchorView.isFlipped ? anchorView.bounds.minY + headerInset
+                : anchorView.bounds.maxY - headerInset - height
+            let titleRect = NSRect(x: anchorView.bounds.minX, y: y,
+                                   width: anchorView.bounds.width, height: height)
+            popover.show(relativeTo: titleRect, of: anchorView)
         }
 
         private func scheduleClose() {
             closeTask?.cancel()
             let task = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                if !self.pointerInAnchor && !self.pointerInPopover {
-                    self.popover?.performClose(nil)
-                }
+                guard let self, !self.pointerInAnchor, !self.pointerInPopover else { return }
+                self.close()
             }
             closeTask = task
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: task)
@@ -410,15 +410,74 @@ private struct DeepSeekPopoverAnchor: NSViewRepresentable {
 
         func close() {
             closeTask?.cancel()
-            popover?.performClose(nil)
-        }
-
-        func popoverDidClose(_ notification: Notification) {
-            closeTask?.cancel()
+            dismissedAt = NSEvent.mouseLocation
             pointerInAnchor = false
             pointerInPopover = false
+            let old = popover
             popover = nil
+            if Self.active === self { Self.active = nil }
+            old?.close()
         }
+
+
+    }
+}
+
+/// A borderless child panel provides public AppKit APIs without a popover arrow.
+@MainActor
+private final class ProviderDetailPanel: NSPanel {
+    private weak var anchor: NSView?
+    private var titleRect = NSRect.zero
+    private var layoutTimer: Timer?
+    var isShown: Bool { isVisible }
+
+    init() {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        isReleasedWhenClosed = false
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    }
+
+    override var canBecomeKey: Bool { true }
+
+    func show(relativeTo rect: NSRect, of view: NSView) {
+        anchor = view
+        titleRect = rect
+        guard let parent = view.window else { return }
+        level = NSWindow.Level(rawValue: parent.level.rawValue + 1)
+        updateLayout()
+        parent.addChildWindow(self, ordered: .above)
+        orderFront(nil)
+        layoutTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.updateLayout() }
+        }
+    }
+
+    private func updateLayout() {
+        guard let anchor, let parent = anchor.window, let screen = parent.screen,
+              let view = contentViewController?.view else { close(); return }
+        view.layoutSubtreeIfNeeded()
+        view.invalidateIntrinsicContentSize()
+        let size = view.intrinsicContentSize
+        guard size.width > 0, size.height > 0 else { return }
+        let target = parent.convertToScreen(anchor.convert(titleRect, to: nil))
+        let visible = screen.visibleFrame.insetBy(dx: 6, dy: 6)
+        let right = target.maxX + 6
+        let x = right + size.width <= visible.maxX ? right : target.minX - size.width - 6
+        let frame = NSRect(x: max(visible.minX, min(x, visible.maxX - size.width)),
+                           y: max(visible.minY, min(target.maxY, visible.maxY) - size.height),
+                           width: size.width, height: size.height)
+        if self.frame != frame { setFrame(frame, display: true) }
+    }
+
+    override func close() {
+        layoutTimer?.invalidate()
+        layoutTimer = nil
+        parent?.removeChildWindow(self)
+        super.close()
     }
 }
 
@@ -504,6 +563,102 @@ private struct MiniQuotaCell: View {
         if bucket.percent >= 0.95 { return .red }
         if bucket.percent >= 0.70 { return .orange }
         return .green
+    }
+}
+
+private struct AntigravityUsagePopover: View {
+    @ObservedObject var store: QuotaStore
+    var onOpenStatistics: () -> Void
+    var onHover: (Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                AntigravityBrandIcon(size: 16)
+                Text("Antigravity 用量详情").font(.headline)
+                Spacer()
+                if store.isLoadingAntigravityDetail { ProgressView().controlSize(.small) }
+            }
+            Text("数据来自本机已登录的 Antigravity").font(.caption2).foregroundStyle(.secondary)
+            if let error = store.antigravityDetailError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let snapshot = store.antigravityDetail {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(snapshot.groups) { group in
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(group.name).font(.subheadline).fontWeight(.semibold)
+                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                                ForEach(group.buckets.sorted { rank($0.label) < rank($1.label) }) { bucket in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack {
+                                            Text(bucket.label)
+                                            Spacer()
+                                            Text("已用 \(Int((bucket.percent * 100).rounded()))%")
+                                            Text("剩余 \(Int(((1 - bucket.percent) * 100).rounded()))%")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .font(.caption).monospacedDigit()
+                                        ProgressView(value: bucket.percent)
+                                            .tint(bucket.percent >= 0.95 ? .red : (bucket.percent >= 0.7 ? .orange : .green))
+                                        if let reset = bucket.resetTime {
+                                            TimelineView(.periodic(from: .now, by: 60)) { context in
+                                                Text(resetText(reset, now: context.date))
+                                                    .font(.caption2).foregroundStyle(.secondary)
+                                            }
+                                            Text(reset, format: .dateTime.month().day().hour().minute())
+                                                .font(.caption2).foregroundStyle(.secondary)
+                                        } else {
+                                            Text("接口未提供重置时间").font(.caption2).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                            if !group.models.isEmpty {
+                                Text("共享额度的模型").font(.caption).foregroundStyle(.secondary)
+                                Text(group.models.joined(separator: " · "))
+                                    .font(.caption).textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if let description = group.description {
+                                Text(description).font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                Text("更新于 \(snapshot.fetchedAt.formatted(date: .omitted, time: .standard))")
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else if store.isLoadingAntigravityDetail {
+                Text("正在读取 Antigravity 详情…").font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("使用统计", action: onOpenStatistics)
+                Spacer()
+                Button("刷新") { store.refreshAntigravityDetail() }
+                    .disabled(store.isLoadingAntigravityDetail)
+            }
+            .font(.caption).buttonStyle(.plain)
+        }
+        .frame(width: 366, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .overlay {
+            HoverTrackingView(onHover: onHover)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func rank(_ label: String) -> Int { label == "5小时" ? 0 : (label == "7天" ? 1 : 2) }
+
+    private func resetText(_ date: Date, now: Date) -> String {
+        let minutes = max(0, Int(date.timeIntervalSince(now) / 60))
+        if date <= now { return "已到重置时间，刷新查看最新额度" }
+        if minutes >= 1440 { return "\(minutes / 1440)天\((minutes % 1440) / 60)小时后重置" }
+        return "\(minutes / 60)小时\(minutes % 60)分钟后重置"
     }
 }
 

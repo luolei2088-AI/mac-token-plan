@@ -1,11 +1,59 @@
 import Foundation
 
+struct AntigravityDetailSnapshot {
+    struct Group: Identifiable {
+        var id: String { name }
+        let name: String
+        let models: [String]
+        let description: String?
+        let buckets: [QuotaBucket]
+    }
+    let groups: [Group]
+    let fetchedAt: Date
+}
+
 final class AntigravityProvider: QuotaProvider {
     let id = "antigravity"
     let displayName = "Antigravity"
 
     func fetchQuota() async throws -> [QuotaBucket] {
         try Self.parse(await AntigravityLocalClient().fetch())
+    }
+
+    func fetchDetails() async throws -> AntigravityDetailSnapshot {
+        try Self.parseDetails(await AntigravityLocalClient().fetch())
+    }
+
+    static func parseDetails(_ data: Data) throws -> AntigravityDetailSnapshot {
+        let buckets = try parse(data)
+        let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        let response = root["response"] as? [String: Any] ?? root
+        let rawGroups = response["groups"] as? [[String: Any]] ?? []
+        let sources = buckets.reduce(into: [String]()) { result, bucket in
+            let source = bucket.source ?? "模型额度"
+            if !result.contains(source) { result.append(source) }
+        }
+        let groups = sources.map { source in
+            let raw = rawGroups.first { group in
+                guard let name = group["displayName"] as? String else { return false }
+                return shortName(name) == source
+            }
+            let description = raw?["description"] as? String
+            let prefix = "Models within this group:"
+            let models: [String]
+            if let description, description.hasPrefix(prefix) {
+                models = description.dropFirst(prefix.count).split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            } else { models = [] }
+            return AntigravityDetailSnapshot.Group(name: source, models: models,
+                description: models.isEmpty ? description : nil,
+                buckets: buckets.filter { ($0.source ?? "模型额度") == source })
+        }
+        return AntigravityDetailSnapshot(groups: groups, fetchedAt: Date())
+    }
+
+    private static func shortName(_ name: String) -> String {
+        name == "Gemini Models" ? "Gemini" : (name == "Claude and GPT models" ? "Claude/GPT" : name)
     }
 
     static func parse(_ data: Data) throws -> [QuotaBucket] {
@@ -15,7 +63,7 @@ final class AntigravityProvider: QuotaProvider {
         if let groups = response["groups"] as? [[String: Any]] {
             for group in groups {
                 guard let name = group["displayName"] as? String else { continue }
-                let source = name == "Gemini Models" ? "Gemini" : (name == "Claude and GPT models" ? "Claude/GPT" : name)
+                let source = shortName(name)
                 for bucket in group["buckets"] as? [[String: Any]] ?? [] {
                     let remaining = bucket["remaining"] as? [String: Any] ?? [:]
                     guard let fraction = fraction(bucket["remainingFraction"] ?? remaining["remainingFraction"]) else { continue }

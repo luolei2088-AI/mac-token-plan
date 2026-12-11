@@ -17,6 +17,9 @@ final class QuotaStore: ObservableObject {
     @Published private(set) var isLoadingDeepSeekAccount = false
     @Published private(set) var isConsumingCodexReset = false
     @Published private(set) var codexResetResult: String?
+    @Published private(set) var antigravityDetail: AntigravityDetailSnapshot?
+    @Published private(set) var antigravityDetailError: String?
+    @Published private(set) var isLoadingAntigravityDetail = false
     let usageHistory: UsageHistoryStore
 
     private var timer: Timer?
@@ -87,6 +90,20 @@ final class QuotaStore: ObservableObject {
             self.lastUpdated = Date()
             self.usageHistory.record(self.quotas)
             if self.settings.enabledCodex { await self.fetchCodexAccount() }
+        }
+    }
+
+    func refreshAntigravityDetail() {
+        guard settings.enabledAntigravity, !isLoadingAntigravityDetail else { return }
+        isLoadingAntigravityDetail = true
+        antigravityDetailError = nil
+        Task {
+            defer { isLoadingAntigravityDetail = false }
+            do {
+                antigravityDetail = try await AntigravityProvider().fetchDetails()
+            } catch {
+                antigravityDetailError = error.localizedDescription
+            }
         }
     }
 

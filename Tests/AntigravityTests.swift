@@ -22,6 +22,18 @@ final class AntigravityTests: XCTestCase {
         XCTAssertEqual(Set(buckets.map(\.id)).count, 3)
     }
 
+    func testDetailGroupsRetainModelNames() throws {
+        let data = Data(#"""
+        {"response":{"groups":[{"displayName":"Gemini Models",
+          "description":"Models within this group: Gemini Pro, Gemini Flash",
+          "buckets":[{"window":"weekly","remainingFraction":0.4}]}]}}
+        """#.utf8)
+        let detail = try AntigravityProvider.parseDetails(data)
+        XCTAssertEqual(detail.groups.count, 1)
+        XCTAssertEqual(detail.groups[0].models, ["Gemini Pro", "Gemini Flash"])
+        XCTAssertEqual(detail.groups[0].buckets[0].label, "7天")
+    }
+
     func testLegacyQuotaAndInvalidData() throws {
         let data = Data(#"""
         {"userStatus":{"cascadeModelConfigData":{"clientModelConfigs":[
